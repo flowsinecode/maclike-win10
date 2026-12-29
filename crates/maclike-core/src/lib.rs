@@ -3,6 +3,7 @@
 //! Provides safe wrappers over Windows 10 APIs for window inspection,
 //! taskbar visibility control, and DWM/Acrylic blur effects.
 
+pub mod actions;
 pub mod blur;
 pub mod taskbar;
 pub mod window;

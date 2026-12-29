@@ -1,11 +1,14 @@
 [general]
 hide_windows_taskbar = false
 theme = "dark"
-acrylic_blur = true
+# "transparent" (invisible clear bar) or "glass" (subtle Win10 Acrylic blur)
+background_mode = "transparent"
 
 [top_bar]
 enabled = true
 height = 28
+reserve_space = true
+hide_on_fullscreen = true
 show_active_app = true
 show_clock = true
 

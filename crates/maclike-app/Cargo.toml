@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 eframe.workspace = true
 maclike-core = { path = "../maclike-core" }
+raw-window-handle.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true

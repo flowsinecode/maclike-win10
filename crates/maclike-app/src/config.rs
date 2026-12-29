@@ -14,12 +14,20 @@ pub struct AppConfig {
     pub dock: DockConfig,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundMode {
+    #[default]
+    Transparent,
+    Glass,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     pub hide_windows_taskbar: bool,
     pub theme: String,
-    pub acrylic_blur: bool,
+    pub background_mode: BackgroundMode,
 }
 
 impl Default for GeneralConfig {
@@ -27,7 +35,7 @@ impl Default for GeneralConfig {
         Self {
             hide_windows_taskbar: false,
             theme: "dark".to_string(),
-            acrylic_blur: true,
+            background_mode: BackgroundMode::Transparent,
         }
     }
 }
@@ -37,6 +45,8 @@ impl Default for GeneralConfig {
 pub struct TopBarConfig {
     pub enabled: bool,
     pub height: f32,
+    pub reserve_space: bool,
+    pub hide_on_fullscreen: bool,
     pub show_active_app: bool,
     pub show_clock: bool,
 }
@@ -46,6 +56,8 @@ impl Default for TopBarConfig {
         Self {
             enabled: true,
             height: 28.0,
+            reserve_space: true,
+            hide_on_fullscreen: true,
             show_active_app: true,
             show_clock: true,
         }
