@@ -1,0 +1,20 @@
+[general]
+hide_windows_taskbar = false
+theme = "dark"
+acrylic_blur = true
+
+[top_bar]
+enabled = true
+height = 28
+show_active_app = true
+show_clock = true
+
+[dock]
+enabled = true
+icon_size = 48
+magnification = true
+auto_hide = false
+pinned_apps = [
+    "explorer.exe",
+    "cmd.exe",
+]
