@@ -3,6 +3,7 @@
 mod config;
 mod fonts;
 
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -15,7 +16,7 @@ use eframe::egui::{
     StrokeKind, Vec2,
 };
 use maclike_core::{
-    actions,
+    actions::{self, RecentItem},
     blur::{self, AccentState},
     taskbar,
     window::{self, MonitorRect},
@@ -204,18 +205,27 @@ impl Drop for FullscreenWatcher {
 enum ActivePopover {
     None,
     LogoMenu,
+    RecentItems,
     ControlCenter,
 }
 
 enum PopoverAction {
+    AboutThisPc,
+    OpenSettings,
+    OpenMicrosoftStore,
+    OpenRecentMenu,
+    BackToLogoMenu,
+    OpenRecentItem(PathBuf),
+    OpenRecentFolder,
+    OpenTaskManager,
+    Sleep,
+    Restart,
+    ShutDown,
+    LockScreen,
+    LogOut,
     ToggleBackground,
-    ToggleReserveSpace,
     ToggleFullscreenHide,
     ToggleTaskbar,
-    ShowDesktop,
-    OpenTaskManager,
-    OpenSettings,
-    LockScreen,
     Quit,
 }
 
@@ -229,6 +239,8 @@ struct TopBarApp {
     fs_watcher: FullscreenWatcher,
     active_app: String,
     clock_text: String,
+    username: String,
+    recent_items: Vec<RecentItem>,
     last_poll: Instant,
     popover: ActivePopover,
     popover_anchor_x: f32,
@@ -282,6 +294,7 @@ impl TopBarApp {
 
         let active_app = Self::poll_active_app("Finder");
         let clock_text = window::format_local_datetime();
+        let username = actions::current_username();
 
         Self {
             cfg,
@@ -293,6 +306,8 @@ impl TopBarApp {
             fs_watcher,
             active_app,
             clock_text,
+            username,
+            recent_items: Vec::new(),
             last_poll: Instant::now(),
             popover: ActivePopover::None,
             popover_anchor_x: 8.0,
@@ -354,20 +369,38 @@ impl TopBarApp {
 
     fn apply_popover_action(&mut self, ctx: &egui::Context, action: PopoverAction) {
         match action {
+            PopoverAction::AboutThisPc => actions::open_about_windows(),
+            PopoverAction::OpenSettings => actions::open_windows_settings(),
+            PopoverAction::OpenMicrosoftStore => actions::open_microsoft_store(),
+            PopoverAction::OpenRecentMenu => {
+                self.recent_items = actions::list_recent_items(10);
+                self.popover = ActivePopover::RecentItems;
+            }
+            PopoverAction::BackToLogoMenu => {
+                self.popover = ActivePopover::LogoMenu;
+            }
+            PopoverAction::OpenRecentItem(path) => actions::open_path(&path),
+            PopoverAction::OpenRecentFolder => actions::open_recent_folder(),
+            PopoverAction::OpenTaskManager => actions::open_task_manager(),
+            PopoverAction::Sleep => actions::sleep(),
+            PopoverAction::Restart => actions::restart(),
+            PopoverAction::ShutDown => actions::shut_down(),
+            PopoverAction::LockScreen => {
+                if let Err(err) = actions::lock_screen() {
+                    error!("Failed to lock workstation: {err}");
+                }
+            }
+            PopoverAction::LogOut => {
+                if let Err(err) = actions::log_out() {
+                    error!("Failed to log out user: {err}");
+                }
+            }
             PopoverAction::ToggleBackground => {
                 self.cfg.general.background_mode = match self.cfg.general.background_mode {
                     BackgroundMode::Transparent => BackgroundMode::Glass,
                     BackgroundMode::Glass => BackgroundMode::Transparent,
                 };
                 self.sync_background_mode();
-            }
-            PopoverAction::ToggleReserveSpace => {
-                self.cfg.top_bar.reserve_space = !self.cfg.top_bar.reserve_space;
-                self.appbar_guard.set_reserved(
-                    self.cfg.top_bar.reserve_space,
-                    self.monitor,
-                    self.bar_height_px,
-                );
             }
             PopoverAction::ToggleFullscreenHide => {
                 self.cfg.top_bar.hide_on_fullscreen = !self.cfg.top_bar.hide_on_fullscreen;
@@ -378,14 +411,6 @@ impl TopBarApp {
             PopoverAction::ToggleTaskbar => {
                 let next = !self.taskbar_guard.hidden;
                 self.taskbar_guard.set_hidden(next);
-            }
-            PopoverAction::ShowDesktop => actions::show_desktop(),
-            PopoverAction::OpenTaskManager => actions::open_task_manager(),
-            PopoverAction::OpenSettings => actions::open_windows_settings(),
-            PopoverAction::LockScreen => {
-                if let Err(err) = actions::lock_screen() {
-                    error!("Failed to lock workstation: {err}");
-                }
             }
             PopoverAction::Quit => {
                 self.popover = ActivePopover::None;
@@ -401,7 +426,17 @@ impl TopBarApp {
 
         let bar_h = self.cfg.top_bar.height.max(24.0);
         let (width, height) = match self.popover {
-            ActivePopover::LogoMenu => (246.0, 326.0),
+            ActivePopover::LogoMenu => (256.0, 412.0),
+            ActivePopover::RecentItems => {
+                let rows = 1 + self.recent_items.len().max(1) + 1;
+                let seps = 2;
+                let total_items = rows + seps;
+                let h = 16.0
+                    + (rows as f32) * 24.0
+                    + (seps as f32) * 6.0
+                    + ((total_items - 1) as f32) * 4.0;
+                (276.0, h)
+            }
             ActivePopover::ControlCenter => (238.0, 158.0),
             ActivePopover::None => return,
         };
@@ -432,10 +467,14 @@ impl TopBarApp {
         let popover_kind = self.popover;
         let bg_mode = self.cfg.general.background_mode.clone();
         let taskbar_hidden = self.taskbar_guard.hidden;
-        let reserve_space = self.cfg.top_bar.reserve_space;
         let hide_on_fs = self.cfg.top_bar.hide_on_fullscreen;
+        let username = self.username.clone();
+        let recent_items = self.recent_items.clone();
 
         ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
+
             if ui.ctx().input(|i| {
                 i.key_pressed(egui::Key::Escape) || i.viewport().focused == Some(false)
             }) {
@@ -454,65 +493,87 @@ impl TopBarApp {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     match popover_kind {
                         ActivePopover::LogoMenu => {
-                            if menu_row(ui, "About maclike-win10", Some("v0.1")) {
+                            if menu_row(ui, "About This PC", None) {
+                                pending_action = Some(PopoverAction::AboutThisPc);
                                 close_requested = true;
                             }
                             ui.separator();
-                            let bg_label = match bg_mode {
-                                BackgroundMode::Transparent => "Background: Transparent",
-                                BackgroundMode::Glass => "Background: Glass Blur",
-                            };
-                            if menu_row(ui, bg_label, Some("Switch")) {
-                                pending_action = Some(PopoverAction::ToggleBackground);
+                            if menu_row(ui, "System Settings...", None) {
+                                pending_action = Some(PopoverAction::OpenSettings);
                                 close_requested = true;
                             }
-                            let reserve_label = if reserve_space {
-                                "Reserve Top Space: On"
-                            } else {
-                                "Reserve Top Space: Off"
-                            };
-                            if menu_row(ui, reserve_label, None) {
-                                pending_action = Some(PopoverAction::ToggleReserveSpace);
+                            if menu_row(ui, "Microsoft Store...", None) {
+                                pending_action = Some(PopoverAction::OpenMicrosoftStore);
                                 close_requested = true;
                             }
-                            let fs_label = if hide_on_fs {
-                                "Hide on Fullscreen: On"
-                            } else {
-                                "Hide on Fullscreen: Off"
-                            };
-                            if menu_row(ui, fs_label, None) {
-                                pending_action = Some(PopoverAction::ToggleFullscreenHide);
-                                close_requested = true;
-                            }
-                            let tb_label = if taskbar_hidden {
-                                "Show Windows Taskbar"
-                            } else {
-                                "Hide Windows Taskbar"
-                            };
-                            if menu_row(ui, tb_label, None) {
-                                pending_action = Some(PopoverAction::ToggleTaskbar);
+                            if menu_row(ui, "maclike Settings...", None) {
                                 close_requested = true;
                             }
                             ui.separator();
-                            if menu_row(ui, "Show Desktop", Some("Win+D")) {
-                                pending_action = Some(PopoverAction::ShowDesktop);
-                                close_requested = true;
+                            if menu_row(ui, "Recent Items", Some("›")) {
+                                pending_action = Some(PopoverAction::OpenRecentMenu);
                             }
+                            ui.separator();
                             if menu_row(ui, "Task Manager", Some("Ctrl+Shift+Esc")) {
                                 pending_action = Some(PopoverAction::OpenTaskManager);
                                 close_requested = true;
                             }
-                            if menu_row(ui, "Windows Settings", Some("Win+I")) {
-                                pending_action = Some(PopoverAction::OpenSettings);
+                            ui.separator();
+                            if menu_row(ui, "Sleep", None) {
+                                pending_action = Some(PopoverAction::Sleep);
                                 close_requested = true;
                             }
+                            if menu_row(ui, "Restart...", None) {
+                                pending_action = Some(PopoverAction::Restart);
+                                close_requested = true;
+                            }
+                            if menu_row(ui, "Shut Down...", None) {
+                                pending_action = Some(PopoverAction::ShutDown);
+                                close_requested = true;
+                            }
+                            ui.separator();
                             if menu_row(ui, "Lock Screen", Some("Win+L")) {
                                 pending_action = Some(PopoverAction::LockScreen);
                                 close_requested = true;
                             }
+                            let logout_label = format!("Log Out {}...", username);
+                            if menu_row(ui, &logout_label, None) {
+                                pending_action = Some(PopoverAction::LogOut);
+                                close_requested = true;
+                            }
                             ui.separator();
-                            if menu_row(ui, "Quit maclike-win10", Some("Esc")) {
+                            if menu_row(ui, "Exit maclike", None) {
                                 pending_action = Some(PopoverAction::Quit);
+                            }
+                        }
+                        ActivePopover::RecentItems => {
+                            if menu_row(ui, "‹ Recent Items", None) {
+                                pending_action = Some(PopoverAction::BackToLogoMenu);
+                            }
+                            ui.separator();
+                            if recent_items.is_empty() {
+                                ui.add_sized(
+                                    Vec2::new(ui.available_width(), 24.0),
+                                    egui::Label::new(
+                                        egui::RichText::new("No Recent Items")
+                                            .font(FontId::new(13.0, FontFamily::Proportional))
+                                            .color(Color32::from_white_alpha(130)),
+                                    ),
+                                );
+                            } else {
+                                for item in &recent_items {
+                                    let label = truncate_label(&item.name, 30);
+                                    if menu_row(ui, &label, None) {
+                                        pending_action =
+                                            Some(PopoverAction::OpenRecentItem(item.path.clone()));
+                                        close_requested = true;
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            if menu_row(ui, "Open Recent Folder", None) {
+                                pending_action = Some(PopoverAction::OpenRecentFolder);
+                                close_requested = true;
                             }
                         }
                         ActivePopover::ControlCenter => {
@@ -610,30 +671,19 @@ impl eframe::App for TopBarApp {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
 
-                // Leading: Maclike actions menu + Windows left taskbar icons (Start, Search, Task View)
-                let logo_resp = bar_logo_button(ui, self.popover == ActivePopover::LogoMenu);
+                // Leading: Maclike actions menu
+                let logo_open = matches!(
+                    self.popover,
+                    ActivePopover::LogoMenu | ActivePopover::RecentItems
+                );
+                let logo_resp = bar_logo_button(ui, logo_open);
                 if logo_resp.clicked() {
-                    self.popover = if self.popover == ActivePopover::LogoMenu {
+                    self.popover = if logo_open {
                         ActivePopover::None
                     } else {
                         self.popover_anchor_x = logo_resp.rect.left();
                         ActivePopover::LogoMenu
                     };
-                }
-
-                if bar_windows_start_button(ui).clicked() {
-                    self.popover = ActivePopover::None;
-                    actions::open_start_menu();
-                }
-
-                if bar_search_button(ui).clicked() {
-                    self.popover = ActivePopover::None;
-                    actions::open_search();
-                }
-
-                if bar_task_view_button(ui).clicked() {
-                    self.popover = ActivePopover::None;
-                    actions::open_task_view();
                 }
 
                 if self.cfg.top_bar.show_active_app {
@@ -825,103 +875,6 @@ fn bar_logo_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
     response.on_hover_text("maclike Menu")
 }
 
-/// Windows Start icon (four-pane grid) commonly placed on the left of Windows taskbar.
-fn bar_windows_start_button(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
-    bar_pill_background(
-        ui,
-        response.id,
-        rect,
-        false,
-        response.hovered(),
-        response.is_pointer_button_down_on(),
-    );
-
-    let c = rect.center();
-    let draw_grid = |offset: Vec2, color: Color32| {
-        let p = c + offset;
-        let s = 4.5;
-        let g = 1.4;
-        for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            let pane_center = p + Vec2::new(dx * (s * 0.5 + g * 0.5), dy * (s * 0.5 + g * 0.5));
-            ui.painter().rect_filled(
-                Rect::from_center_size(pane_center, Vec2::splat(s)),
-                CornerRadius::same(1),
-                color,
-            );
-        }
-    };
-
-    draw_grid(Vec2::new(0.0, 1.0), Color32::from_black_alpha(145));
-    draw_grid(Vec2::ZERO, Color32::WHITE);
-
-    response.on_hover_text("Start")
-}
-
-/// Windows Search icon (magnifying glass).
-fn bar_search_button(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
-    bar_pill_background(
-        ui,
-        response.id,
-        rect,
-        false,
-        response.hovered(),
-        response.is_pointer_button_down_on(),
-    );
-
-    let c = rect.center();
-    let draw_lens = |offset: Vec2, color: Color32| {
-        let p = c + offset;
-        let stroke = Stroke::new(1.35, color);
-        let center = p + Vec2::new(-1.2, -1.2);
-        ui.painter().circle_stroke(center, 4.0, stroke);
-        ui.painter()
-            .line_segment([p + Vec2::new(1.7, 1.7), p + Vec2::new(5.0, 5.0)], stroke);
-    };
-
-    draw_lens(Vec2::new(0.0, 1.0), Color32::from_black_alpha(145));
-    draw_lens(Vec2::ZERO, Color32::WHITE);
-
-    response.on_hover_text("Search (Win+S)")
-}
-
-/// Windows Task View icon (overlapping window frames).
-fn bar_task_view_button(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
-    bar_pill_background(
-        ui,
-        response.id,
-        rect,
-        false,
-        response.hovered(),
-        response.is_pointer_button_down_on(),
-    );
-
-    let c = rect.center();
-    let draw_frames = |offset: Vec2, color: Color32| {
-        let p = c + offset;
-        let stroke = Stroke::new(1.2, color);
-        ui.painter().rect_stroke(
-            Rect::from_center_size(p + Vec2::new(-1.8, -1.2), Vec2::new(8.0, 6.5)),
-            CornerRadius::same(1),
-            stroke,
-            StrokeKind::Middle,
-        );
-        ui.painter().rect_stroke(
-            Rect::from_center_size(p + Vec2::new(2.0, 1.8), Vec2::new(7.5, 6.0)),
-            CornerRadius::same(1),
-            stroke,
-            StrokeKind::Middle,
-        );
-    };
-
-    draw_frames(Vec2::new(0.0, 1.0), Color32::from_black_alpha(145));
-    draw_frames(Vec2::ZERO, Color32::WHITE);
-
-    response.on_hover_text("Task View (Win+Tab)")
-}
-
 fn bar_control_center_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), Sense::click());
     bar_pill_background(
@@ -996,4 +949,14 @@ fn menu_row(ui: &mut egui::Ui, label: &str, shortcut: Option<&str>) -> bool {
     }
 
     response.clicked()
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", collected.trim_end())
+    } else {
+        collected
+    }
 }
